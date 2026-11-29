@@ -329,6 +329,16 @@ def deals_backfill_preview(token: str | None = Query(default=None), days: int = 
                if candidates else "")
         )
         return HTMLResponse(_BACKFILL_PAGE.format(body=body))
+    except Exception as exc:  # noqa: BLE001 — show the cause on the page, not a bare 500
+        import traceback
+
+        log.exception("lead docs backfill preview failed")
+        tail = "".join(traceback.format_exception(exc)[-6:])
+        return HTMLResponse(_BACKFILL_PAGE.format(body=(
+            "<h2>לא הצלחתי לטעון את רשימת הלידים</h2>"
+            f'<p class="warn">{_html.escape(type(exc).__name__)}: {_html.escape(str(exc)[:600])}</p>'
+            f'<pre dir="ltr" style="text-align:left;white-space:pre-wrap">{_html.escape(tail[-3000:])}</pre>'
+        )), status_code=500)
     finally:
         db.close()
 
