@@ -22,3 +22,6 @@ playwright==1.49.1
 google-api-python-client==2.157.0
 google-auth==2.37.0
 google-auth-httplib2==0.2.0
+# kombu (pulled in by celery, unpinned) imports `packaging` in its Redis transport
+# but does not declare it; without it the worker and beat crash at startup.
+packaging==24.2
