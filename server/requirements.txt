@@ -22,6 +22,7 @@ playwright==1.49.1
 google-api-python-client==2.157.0
 google-auth==2.37.0
 google-auth-httplib2==0.2.0
-# kombu (pulled in by celery, unpinned) imports `packaging` in its Redis transport
-# but does not declare it; without it the worker and beat crash at startup.
-packaging==24.2
+# Pinned: celery only says kombu<6, and kombu 5.7 (Nov 2026) needs redis-py>=6.1
+# and the undeclared `packaging` module, so a fresh image build left the worker
+# and beat crashing at startup. 5.4.2 is the line that matches celery 5.4 + redis 5.2.
+kombu==5.4.2
