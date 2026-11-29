@@ -125,6 +125,74 @@ def zoom_recover(token: str | None = Query(default=None)) -> JSONResponse:
     return JSONResponse({"triggered": True, "task_id": str(res.id)})
 
 
+def _failed_zoom_rows(db, days: int):
+    from datetime import datetime, timedelta
+
+    since = datetime.utcnow() - timedelta(days=days)
+    return (db.query(ZoomMeeting)
+            .filter(ZoomMeeting.status == ZoomMeetingStatus.failed, ZoomMeeting.started_at >= since)
+            .order_by(ZoomMeeting.started_at.desc()).all())
+
+
+@router.get("/zoom/retry-failed")
+def zoom_retry_failed_preview(token: str | None = Query(default=None), days: int = Query(default=14, ge=1, le=60)):
+    """Read-only list of meetings that failed in the last `days` days, with a
+    button to run them again once the cause (an expired key, no credit) is fixed."""
+    _auth(token)
+    import html as _html
+
+    from fastapi.responses import HTMLResponse
+
+    db = SessionLocal()
+    try:
+        rows = _failed_zoom_rows(db, days)
+        body = (
+            f"<h2>פגישות זום שנכשלו ב-{days} הימים האחרונים ({len(rows)})</h2>"
+            "<table><tr><th>פגישה</th><th>מתי</th><th>ניסיונות</th><th>שגיאה</th></tr>"
+            + ("".join(
+                f"<tr><td>{_html.escape(r.topic or '')}</td>"
+                f"<td>{r.started_at:%d/%m/%Y %H:%M}</td><td>{r.attempts}</td>"
+                f'<td dir="ltr" style="text-align:left">{_html.escape((r.error_message or "")[:160])}</td></tr>'
+                for r in rows) or '<tr><td colspan="4" class="muted">אין פגישות שנכשלו</td></tr>')
+            + "</table>"
+            + (f'<form method="post" action="/admin/zoom/retry-failed?token={_html.escape(token or "")}&days={days}">'
+               f"<button>נסה שוב את כולן ({len(rows)})</button></form>"
+               '<p class="muted">תמלול שכבר נשמר לא מתומלל שוב. ההקלטה צריכה עדיין להיות בזום '
+               "ובתוך חלון הסריקה (ZOOM_POLL_LOOKBACK_HOURS).</p>" if rows else "")
+        )
+        return HTMLResponse(_BACKFILL_PAGE.format(body=body))
+    finally:
+        db.close()
+
+
+@router.post("/zoom/retry-failed")
+def zoom_retry_failed_run(token: str | None = Query(default=None), days: int = Query(default=14, ge=1, le=60)):
+    """Clear the attempt counter on those meetings and run the poller, which
+    re-enqueues every non-terminal recording inside its lookback."""
+    _auth(token)
+    from fastapi.responses import HTMLResponse
+
+    from ..tasks.zoom_meetings import poll_recordings
+
+    db = SessionLocal()
+    try:
+        rows = _failed_zoom_rows(db, days)
+        for r in rows:
+            r.status = ZoomMeetingStatus.received
+            r.error_message = None
+            r.completed_at = None
+            r.attempts = 0
+        db.commit()
+        n = len(rows)
+    finally:
+        db.close()
+    res = poll_recordings.delay()
+    log.info("admin reset failed zoom meetings", extra={"days": days, "reset": n, "task_id": res.id})
+    return HTMLResponse(_BACKFILL_PAGE.format(body=(
+        f"<h2>{n} פגישות חזרו לתור</h2><p>זה רץ ברקע, פגישה אחת בכל פעם.</p>"
+    )))
+
+
 # ---- phone calls -----------------------------------------------------------
 # Same idea for the GHL phone-call pipeline: see which calls the reconciler gave
 # up on (`abandoned` — the ones the one-time alert is about), and re-run one
